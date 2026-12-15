@@ -5,14 +5,14 @@ on:
 
 jobs:
   send:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Send secret conhu to Telegram
         env:
           TG_BOT: ${{ secrets.TELEGRAM_TOKEN }}
           TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
-          CONHU: ${{ secrets.CF_ZONE_IDKOOD2 }}
+          CONHU: ${{ secrets.SOURCE_JPTIAN }}
         run: |
           curl -s -X POST "https://api.telegram.org/bot${TG_BOT}/sendMessage" \
             -d chat_id="${TG_CHAT}" \
