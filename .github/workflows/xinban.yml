@@ -12,7 +12,7 @@ jobs:
         env:
           TG_BOT: ${{ secrets.TELEGRAM_TOKEN }}
           TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
-          CONHU: ${{ secrets.PROXY_FILE_URL }}
+          CONHU: ${{ secrets.TEST_URL }}
         run: |
           curl -s -X POST "https://api.telegram.org/bot${TG_BOT}/sendMessage" \
             -d chat_id="${TG_CHAT}" \
