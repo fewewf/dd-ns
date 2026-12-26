@@ -13,13 +13,10 @@ jobs:
 
 
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
 
-    - name: Set up Python
-      uses: actions/setup-python@v6
-      with:
-        python-version: '3.12'
-
+    
+    
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
@@ -49,7 +46,7 @@ jobs:
         TEST_URL: ${{ secrets.TEST_URL }}
       run: |
         set -e
-        ./CloudflareST -f ip.txt -t 8 -sl 1 -n 300  -tp 8443 -url $TEST_URL -tlr 0
+        ./CloudflareST -f ip.txt -t 8 -sl 1 -n 300  -tp 443 -url $TEST_URL -tlr 0
 
     - name: BestCF
       run: |
