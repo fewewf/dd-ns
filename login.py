@@ -20,7 +20,7 @@ CHECK_API_URL = os.getenv("CHECK_API_URL")
 TARGET_COUNTRY = os.getenv("TARGET_COUNTRY", "JP").strip().upper()
 
 # 目标端口
-TARGET_PORT = os.getenv("TARGET_PORT", "8443").strip()
+TARGET_PORT = os.getenv("TARGET_PORT", "443").strip()
 
 # Worker 内部单阶段检测超时
 WORKER_TIMEOUT_MS = int(
