@@ -1,3 +1,4 @@
+
 name: Update zijian
 
 on:
@@ -7,61 +8,284 @@ on:
 
 jobs:
   update-ip-list:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
 
-
     steps:
-    - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
 
-    
-    
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install requests
-    
-    - name: Update READ
-      run: |
-          echo "# Last updated: $(date -u '+%Y-%m-%d %H:%M:%S UTC')" > api.txt
-    - name: Commit changes
-      uses: stefanzweifel/git-auto-commit-action@v7
-      with:
-          commit_message: "chore: Auto-update v1v7"
-          branch: main  # 替换成你的默认分支
-    - name: 清洗 I
-      env:
-        PROXY_FILE_URL: ${{ secrets.SOURCE_JPTIAN }}
-        CHECK_API_URL: ${{ secrets.CHECK_API_URL_TIAN }}
-      run: |
-        
-        python ${{ github.workspace }}/login.py
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests cloudscraper
 
-    - name: Make script executable
-      run: chmod +x CloudflareST
+      - name: 清洗
+        env:
+          PROXY_FILE_URL: ${{ secrets.SOURCE_JPTIAN }}
+          CHECK_API_URL: ${{ secrets.CHECK_API_URL_TIAN }}
+        run: |
+          python ${{ github.workspace }}/login.py
 
-    - name: 测速
-      env:
-        TEST_URL: ${{ secrets.TEST_URL }}
-      run: |
-        set -e
-        ./CloudflareST -f ip.txt -t 8 -sl 1 -n 300  -tp 443 -url $TEST_URL -tlr 0
+      - name: Make script executable
+        run: chmod +x CloudflareST
 
-    - name: BestCF
-      run: |
-        python ${{ github.workspace }}/dd-ns.py
-      env:
-        CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
-        TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-        TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-    
+      - name: 测速
+        env:
+          TEST_URL: ${{ secrets.TEST_URL }}
+        run: |
+          set -e
+          ./CloudflareST -f ip.txt -t 8 -sl 1 -n 300 -tp 443 -url "$TEST_URL" -tlr 0
 
-    - name: Clean up Workflow Runs
-      uses: Mattraks/delete-workflow-runs@v2.1.0
-      with:
-        token: ${{ secrets.PAT_TOKEN }}
-        repository: ${{ github.repository }}
-        retain_days: 1
-        keep_minimum_runs: 0
+      - name: BestCF
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python ${{ github.workspace }}/dd-ns.py
+
+      - name: Process and Compare
+        env:
+          CMIN2_URL: ${{ secrets.cmin2url }}
+        run: |
+          # 1. 定义订阅地址列表
+          mapfile -t _raw_subs <<< "$CMIN2_URL"
+          SUBSCRIPTIONS=()
+
+          for _s in "${_raw_subs[@]}"; do
+            _s=$(echo "$_s" | xargs)
+            [ -n "$_s" ] && SUBSCRIPTIONS+=("$_s")
+          done
+
+          # 2. 创建 Python 抓取脚本
+          cat << 'EOF' > scraper.py
+          import cloudscraper
+          import sys
+          import re
+
+          def fetch_url(url):
+              scraper = cloudscraper.create_scraper(
+                  browser={
+                      'browser': 'chrome',
+                      'platform': 'windows',
+                      'desktop': True
+                  }
+              )
+
+              try:
+                  res = scraper.get(url, timeout=15)
+
+                  if res.status_code == 200:
+                      html = res.text
+
+                      if "<pre" in html:
+                          match = re.search(r'<pre[^>]*>(.*?)</pre>', html, re.S)
+                          if match:
+                              return match.group(1).strip()
+
+                      return html.strip()
+
+                  else:
+                      print(
+                          f"Error: Status code {res.status_code} for {url}",
+                          file=sys.stderr
+                      )
+                      return None
+
+              except Exception as e:
+                  print(f"Exception: {str(e)} for {url}", file=sys.stderr)
+                  return None
+
+          if __name__ == "__main__":
+              if len(sys.argv) > 1:
+                  url = sys.argv[1]
+                  data = fetch_url(url)
+
+                  if data:
+                      print(data)
+                  else:
+                      sys.exit(1)
+              else:
+                  sys.exit(1)
+          EOF
+
+          # 3. 清空临时文件
+          rm -f valid_ipsyd.tmp all_data.tmp
+          touch valid_ipsyd.tmp
+
+          # 4. 遍历每个订阅地址
+          for sub_url in "${SUBSCRIPTIONS[@]}"; do
+            echo "🔄 正在处理订阅: $sub_url"
+
+            MAX_RETRIES=3
+            RETRY_COUNT=0
+            response=""
+
+            while [ "$RETRY_COUNT" -lt "$MAX_RETRIES" ]; do
+              if response=$(python3 scraper.py "$sub_url") && [ -n "$response" ]; then
+                echo "✅ 数据抓取成功！"
+                break
+              else
+                RETRY_COUNT=$((RETRY_COUNT + 1))
+                echo "⚠️ 抓取失败，第 $RETRY_COUNT 次重试..."
+                sleep 5
+              fi
+            done
+
+            if [ -z "$response" ]; then
+              echo "❌ 无法抓取订阅: $sub_url，跳过..."
+              continue
+            fi
+
+            # 5. 解码数据
+            decoded_data=""
+
+            # 方法1：尝试 Base64 解码
+            decoded_data=$(echo "$response" | base64 -d 2>/dev/null || echo "")
+
+            if [ -n "$decoded_data" ] && [[ "$decoded_data" =~ vless://|vmess:// ]]; then
+              echo "✅ Base64 解码成功，包含节点信息"
+            else
+              # 方法2：直接使用原始数据
+              decoded_data="$response"
+
+              if [[ "$decoded_data" =~ vless://|vmess:// ]]; then
+                echo "✅ 原始数据包含节点信息"
+              else
+                # 方法3：尝试双重 Base64 解码
+                decoded_data=$(echo "$response" | base64 -d 2>/dev/null | base64 -d 2>/dev/null || echo "")
+
+                if [[ "$decoded_data" =~ vless://|vmess:// ]]; then
+                  echo "✅ 双重 Base64 解码成功"
+                else
+                  echo "❌ 无法解码数据"
+                  continue
+                fi
+              fi
+            fi
+
+            echo "数据校验通过，开始解析..."
+
+            # 处理每一行
+            while IFS= read -r line || [ -n "$line" ]; do
+              line=$(echo "$line" | xargs)
+
+              if [[ -z "$line" ]]; then
+                continue
+              fi
+
+              if [[ ! "$line" =~ vless://|vmess:// ]]; then
+                continue
+              fi
+
+              # 提取 IP:PORT
+              ip_port=""
+
+              if [[ "$line" =~ vless:// ]]; then
+                ip_port=$(echo "$line" | grep -oP '(?<=@)[^?]+' | head -1)
+              fi
+
+              if [ -z "$ip_port" ]; then
+                ip_port=$(echo "$line" | sed -n 's/.*@\([^?]*\).*/\1/p')
+              fi
+
+              ip_port=$(echo "$ip_port" | sed 's#/$##')
+
+              # 提取标签
+              raw_tag=""
+
+              if [[ "$line" == *"#"* ]]; then
+                raw_tag=$(echo "$line" | awk -F'#' '{print $NF}' | cut -d'?' -f1)
+              else
+                raw_tag=$(echo "$line" | grep -oP '(remark|name)[=:][^&]+' | head -1 | sed 's/remark[=:]//;s/name[=:]//')
+              fi
+
+              # URL 解码标签
+              if [ -n "$raw_tag" ]; then
+                tag=$(python3 -c "import urllib.parse, sys; print(urllib.parse.unquote(sys.argv[1]))" "$raw_tag" 2>/dev/null || echo "$raw_tag")
+                tag=$(echo "$tag" | sed 's#^/##')
+                remark="$tag"
+              else
+                remark=""
+              fi
+
+              # 添加节点
+              if [[ -n "$ip_port" ]]; then
+                if [ -n "$remark" ]; then
+                  echo "${ip_port}#${remark}" >> valid_ipsyd.tmp
+                  echo "✅ 添加: ${ip_port}#${remark}"
+                else
+                  echo "${ip_port}" >> valid_ipsyd.tmp
+                  echo "✅ 添加: ${ip_port}"
+                fi
+              fi
+
+            done <<< "$decoded_data"
+
+          done
+
+          # 6. 检查结果
+          if [ ! -s valid_ipsyd.tmp ]; then
+            echo "⚠️ 未找到任何有效的 JP"
+            echo "changes_detected=false" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          # 7. 去重处理
+          echo "🔄 去重处理..."
+          sort -u valid_ipsyd.tmp -o valid_ipsyd.tmp
+
+          echo "✅ 共找到 $(wc -l < valid_ipsyd.tmp) 个唯一节点"
+
+          # 8. 对比并更新文件
+          OLD_FILE="valid_ipsyd.txt"
+          SHOULD_COMMIT=false
+
+          if [ -f "$OLD_FILE" ]; then
+            if ! diff -q "$OLD_FILE" valid_ipsyd.tmp > /dev/null 2>&1; then
+              echo "检测到内容更新，准备提交。"
+              SHOULD_COMMIT=true
+            else
+              echo "内容未发生变化，跳过提交。"
+            fi
+          else
+            echo "初次运行，准备创建新文件。"
+            SHOULD_COMMIT=true
+          fi
+
+          if [ "$SHOULD_COMMIT" = true ]; then
+            cp valid_ipsyd.tmp valid_ipsyd.txt
+
+            echo "✅ 已生成 valid_ipsyd.txt，共 $(wc -l < valid_ipsyd.txt) 个"
+
+            BJ_TIME=$(TZ='Asia/Shanghai' date +'%m-%d %H:%M')
+            echo "COMMIT_TIME=$BJ_TIME" >> "$GITHUB_ENV"
+            echo "changes_detected=true" >> "$GITHUB_ENV"
+          else
+            echo "changes_detected=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Commit and Push
+        if: env.changes_detected == 'true'
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          commit_message: "更新 ${{ env.COMMIT_TIME }}"
+          file_pattern: 'valid_ipsyd.txt'
+
+      - name: Cloudflare DNS Sync
+        env:
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_DOMAIN: ${{ secrets.CF_DOMAIN }}
+        run: |
+          python3 cmi2_dns.py
+
+      - name: Clean up Workflow Runs
+        uses: Mattraks/delete-workflow-runs@v2.1.0
+        with:
+          token: ${{ secrets.PAT_TOKEN }}
+          repository: ${{ github.repository }}
+          retain_days: 1
+          keep_minimum_runs: 0
