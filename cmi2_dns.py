@@ -3,6 +3,7 @@
 import os
 import sys
 import json
+import time
 import ipaddress
 import urllib.request
 import urllib.error
@@ -19,42 +20,75 @@ PORTS = [443, 8443, 2083, 2087, 2053, 2096]
 
 API_BASE = "https://api.cloudflare.com/client/v4"
 
+# 每个 API 请求之间的延迟（秒），避免 80 条记录连续请求被 Cloudflare 限流卡住
+REQUEST_DELAY = float(os.environ.get("CF_REQUEST_DELAY", "1.0"))
+# 请求失败（限流/5xx/网络错误）时的最大重试次数
+MAX_RETRIES = int(os.environ.get("CF_MAX_RETRIES", "3"))
+# 重试等待时间（秒），每次重试按倍数递增
+RETRY_DELAY = float(os.environ.get("CF_RETRY_DELAY", "3.0"))
+
 # =========================================
 
 
 def api_request(method, endpoint, data=None):
     url = API_BASE + endpoint
 
-    headers = {
-        "Authorization": f"Bearer {CF_API_TOKEN}",
-        "Content-Type": "application/json"
-    }
+    for attempt in range(1, MAX_RETRIES + 1):
+        headers = {
+            "Authorization": f"Bearer {CF_API_TOKEN}",
+            "Content-Type": "application/json"
+        }
 
-    body = json.dumps(data).encode("utf-8") if data is not None else None
+        body = json.dumps(data).encode("utf-8") if data is not None else None
 
-    request = urllib.request.Request(
-        url,
-        data=body,
-        headers=headers,
-        method=method
-    )
+        request = urllib.request.Request(
+            url,
+            data=body,
+            headers=headers,
+            method=method
+        )
 
-    try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            result = json.loads(response.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                result = json.loads(response.read().decode("utf-8"))
 
-        if not result.get("success"):
+            if not result.get("success"):
+                raise RuntimeError(
+                    f"Cloudflare API error: {result.get('errors')}"
+                )
+
+            # 每个请求成功后等待，控制请求频率
+            time.sleep(REQUEST_DELAY)
+            return result
+
+        except urllib.error.HTTPError as e:
+            error_body = e.read().decode("utf-8", errors="replace")
+
+            # 限流（429）或服务端错误（5xx）时重试
+            if e.code == 429 or e.code >= 500:
+                if attempt < MAX_RETRIES:
+                    wait = RETRY_DELAY * attempt
+                    print(
+                        f"  [!] HTTP {e.code}，{wait:.1f} 秒后重试 "
+                        f"({attempt}/{MAX_RETRIES})"
+                    )
+                    time.sleep(wait)
+                    continue
+
             raise RuntimeError(
-                f"Cloudflare API error: {result.get('errors')}"
+                f"HTTP {e.code}: {error_body}"
             )
 
-        return result
-
-    except urllib.error.HTTPError as e:
-        error_body = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(
-            f"HTTP {e.code}: {error_body}"
-        )
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt < MAX_RETRIES:
+                wait = RETRY_DELAY * attempt
+                print(
+                    f"  [!] 网络错误: {e}，{wait:.1f} 秒后重试 "
+                    f"({attempt}/{MAX_RETRIES})"
+                )
+                time.sleep(wait)
+                continue
+            raise RuntimeError(f"网络请求失败: {e}")
 
 
 def load_ips():
@@ -140,7 +174,7 @@ def create_record(name, ip):
         }
     )
 
-    print(f"  [+] 创建 {name} -> {ip} (DNS Only)")
+    print(f"  [+] 创建 {name} -> {ip} (DNS Only)", flush=True)
 
 
 def update_record(record_id, name, ip):
@@ -158,7 +192,7 @@ def update_record(record_id, name, ip):
         }
     )
 
-    print(f"  [~] 更新 {name} -> {ip} (DNS Only)")
+    print(f"  [~] 更新 {name} -> {ip} (DNS Only)", flush=True)
 
 
 def delete_record(record_id, name, ip):
@@ -169,7 +203,7 @@ def delete_record(record_id, name, ip):
         f"/zones/{CF_ZONE_ID}/dns_records/{record_id}"
     )
 
-    print(f"  [-] 删除 {name} -> {ip}")
+    print(f"  [-] 删除 {name} -> {ip}", flush=True)
 
 
 def sync_dns(port, ips):
@@ -214,7 +248,7 @@ def sync_dns(port, ips):
         if keep.get("proxied") is not False:
             update_record(keep["id"], name, ip)
         else:
-            print(f"  [=] 无变化 {name} -> {ip}")
+            print(f"  [=] 无变化 {name} -> {ip}", flush=True)
 
         # 清理相同 IP 的重复记录
         for duplicate in items[1:]:
