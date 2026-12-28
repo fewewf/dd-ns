@@ -1,47 +1,263 @@
-name: Download and Rename CloudflareST
+name: youx
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '0 06 * * 4'
+permissions:
+  contents: write
 
 jobs:
-  download:
-    runs-on: ubuntu-latest
-
+  build:
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
-      - name: Download and extract CloudflareST
-        run: |
-          wget https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.3.5/cfst_linux_amd64.tar.gz
-          tar -xzf cfst_linux_amd64.tar.gz
-          rm cfst_linux_amd64.tar.gz
+      
 
-      - name: Rename and move to root
+      - name: Install dependencies
+        run: pip install cloudscraper
+
+      - name: Process and Compare
+        env:
+          CMIN2_URL: ${{ secrets.cmin2url }}
         run: |
-          if [ -d "cfst_linux_amd64" ]; then
-            # 进入目录，重命名文件
-            cd cfst_linux_amd64
-            mv cfst CloudflareST
-            cd ..
-            # 移动文件到根目录
-            mv cfst_linux_amd64/CloudflareST .
-            # 删除整个文件夹（包括其他文件）
-            rm -rf cfst_linux_amd64
-          else
-            echo "Directory cfst_linux_amd64 not found"
-            exit 1
+          # 1. 定义订阅地址列表（从 Secret 变量读取，支持多行/多地址）
+          mapfile -t _raw_subs <<< "$CMIN2_URL"
+          SUBSCRIPTIONS=()
+          for _s in "${_raw_subs[@]}"; do
+            _s=$(echo "$_s" | xargs)
+            [ -n "$_s" ] && SUBSCRIPTIONS+=("$_s")
+          done
+
+          # 2. 创建 Python 抓取脚本
+          cat << 'EOF' > scraper.py
+          import cloudscraper
+          import sys
+          import re
+          import base64
+          import json
+
+          def fetch_url(url):
+              scraper = cloudscraper.create_scraper(
+                  browser={
+                      'browser': 'chrome',
+                      'platform': 'windows',
+                      'desktop': True
+                  }
+              )
+              try:
+                  res = scraper.get(url, timeout=15)
+                  if res.status_code == 200:
+                      html = res.text
+                      # 尝试提取 pre 标签内容
+                      if "<pre" in html:
+                          match = re.search(r'<pre[^>]*>(.*?)</pre>', html, re.S)
+                          if match:
+                              return match.group(1).strip()
+                      return html.strip()
+                  else:
+                      print(f"Error: Status code {res.status_code} for {url}", file=sys.stderr)
+                      return None
+              except Exception as e:
+                  print(f"Exception: {str(e)} for {url}", file=sys.stderr)
+                  return None
+
+          if __name__ == "__main__":
+              if len(sys.argv) > 1:
+                  url = sys.argv[1]
+                  data = fetch_url(url)
+                  if data:
+                      print(data)
+                  else:
+                      sys.exit(1)
+              else:
+                  sys.exit(1)
+          EOF
+
+          # 3. 清空临时文件
+          rm -f valid_ipsyd.tmp all_data.tmp
+          touch valid_ipsyd.tmp
+
+          # 4. 遍历每个订阅地址
+          for sub_url in "${SUBSCRIPTIONS[@]}"; do
+            echo "🔄 正在处理订阅: $sub_url"
+            
+            MAX_RETRIES=3
+            RETRY_COUNT=0
+            response=""
+
+            while [ $RETRY_COUNT -lt $MAX_RETRIES ]; do
+              response=$(python3 scraper.py "$sub_url")
+              if [ $? -eq 0 ] && [ -n "$response" ]; then
+                echo "✅ 数据抓取成功！"
+                break
+              else
+                RETRY_COUNT=$((RETRY_COUNT + 1))
+                echo "⚠️ 抓取失败，第 $RETRY_COUNT 次重试..."
+                sleep 5
+              fi
+            done
+
+            if [ -z "$response" ]; then
+              echo "❌ 无法抓取订阅: $sub_url，跳过..."
+              continue
+            fi
+
+            # 5. 解码数据
+            decoded_data=""
+            
+            # 方法1: 尝试 base64 解码
+            decoded_data=$(echo "$response" | base64 -d 2>/dev/null || echo "")
+            
+            # 检查解码后的数据是否包含协议
+            if [ -n "$decoded_data" ] && [[ "$decoded_data" =~ "vless://" || "$decoded_data" =~ "vmess://" ]]; then
+                echo "✅ Base64 解码成功，包含信息"
+            else
+                # 方法2: 直接使用原始数据
+                decoded_data="$response"
+                if [[ "$decoded_data" =~ "vless://" || "$decoded_data" =~ "vmess://" ]]; then
+                    echo "✅ 原始数据包含信息"
+                else
+                    # 方法3: 尝试多次解码（有些数据是双重base64编码）
+                    decoded_data=$(echo "$response" | base64 -d 2>/dev/null | base64 -d 2>/dev/null || echo "")
+                    if [[ "$decoded_data" =~ "vless://" || "$decoded_data" =~ "vmess://" ]]; then
+                        echo "✅ 双重 Base64 解码成功"
+                    else
+                        echo "❌ 无法解码数据"
+                        continue
+                    fi
+                fi
+            fi
+
+            echo "数据校验通过，开始解析..."
+            
+            # 初始化计数器
+            if [ -f counter.tmp ]; then
+              counter=$(cat counter.tmp)
+            else
+              counter=0
+            fi
+            
+            # 处理每一行（使用 while 循环处理多行）
+            echo "$decoded_data" | while IFS= read -r line || [ -n "$line" ]; do
+              # 去除空白字符
+              line=$(echo "$line" | xargs)
+              if [[ -z "$line" ]]; then continue; fi
+              
+              # 检查行是否包含协议
+              if [[ ! "$line" =~ "vless://" && ! "$line" =~ "vmess://" ]]; then
+                  continue
+              fi
+              
+              # 提取 IP:PORT (针对 vless 格式)
+              ip_port=""
+              if [[ "$line" =~ "vless://" ]]; then
+                  ip_port=$(echo "$line" | grep -oP '(?<=@)[^?]+' | head -1)
+              fi
+              
+              # 如果没提取到，尝试其他方式
+              if [ -z "$ip_port" ]; then
+                  ip_port=$(echo "$line" | sed -n 's/.*@\([^?]*\).*/\1/p')
+              fi
+              ip_port=$(echo "$ip_port" | sed 's#/$##')
+              # 提取标签
+              raw_tag=""
+              if [[ "$line" =~ "#" ]]; then
+                  raw_tag=$(echo "$line" | awk -F'#' '{print $NF}' | cut -d'?' -f1)
+              else
+                  # 尝试从 remark 或 name 字段提取
+                  raw_tag=$(echo "$line" | grep -oP '(remark|name)[=:][^&]+' | head -1 | sed 's/remark[=:]//;s/name[=:]//')
+              fi
+              
+              # URL 解码标签
+              if [ -n "$raw_tag" ]; then
+                  tag=$(python3 -c "import urllib.parse, sys; print(urllib.parse.unquote(sys.argv[1]))" "$raw_tag" 2>/dev/null || echo "$raw_tag")
+                  tag=$(echo "$tag" | sed 's#^/##')
+                  remark="$tag"
+              else
+                  remark=""
+              fi
+              
+              # 添加节点，保留原标签
+              if [[ -n "$ip_port" ]]; then
+                if [ -n "$remark" ]; then
+                  echo "${ip_port}#${remark}" >> valid_ipsyd.tmp
+                  echo "✅ 添加: ${ip_port}#${remark}"
+                else
+                  echo "${ip_port}" >> valid_ipsyd.tmp
+                  echo "✅ 添加: ${ip_port}"
+                fi
+              fi
+            done
+            
+            # 保存计数器
+            echo "$counter" > counter.tmp
+            echo "📊 当前累计数: $counter"
+            
+          done
+
+          # 清理
+          rm -f counter.tmp
+
+          # 6. 检查结果
+          if [ ! -f valid_ipsyd.tmp ] || [ ! -s valid_ipsyd.tmp ]; then
+            echo "⚠️ 未找到任何有效的 JP "
+            echo "changes_detected=false" >> $GITHUB_ENV
+            exit 0
           fi
 
-      - name: Verify file
-        run: |
-          ls -la CloudflareST
-          file CloudflareST
+          # 7. 去重处理
+          echo "🔄 去重处理..."
+          sort -u valid_ipsyd.tmp -o valid_ipsyd.tmp
 
-      - name: Commit and push changes
+          echo "✅ 共找到 $(wc -l < valid_ipsyd.tmp) 个唯一"
+
+          # 8. 对比并更新文件
+          OLD_FILE="valid_ipsyd.txt"
+          SHOULD_COMMIT=false
+          
+          if [ -f "$OLD_FILE" ]; then
+            if ! diff -q "$OLD_FILE" valid_ipsyd.tmp > /dev/null 2>&1; then
+              echo "检测到内容更新，准备提交。"
+              SHOULD_COMMIT=true
+            else
+              echo "内容未发生变化，跳过提交。"
+            fi
+          else
+            echo "初次运行，准备创建新文件。"
+            SHOULD_COMMIT=true
+          fi
+
+          if [ "$SHOULD_COMMIT" = true ]; then
+            # 备份旧文件
+            
+            
+            # 复制新文件
+            cp valid_ipsyd.tmp valid_ipsyd.txt
+            echo "✅ 已生成 valid_ipsyd.txt，共 $(wc -l < valid_ipsyd.txt) 个"
+            
+            BJ_TIME=$(TZ='Asia/Shanghai' date +'%m-%d %H:%M')
+            echo "COMMIT_TIME=$BJ_TIME" >> $GITHUB_ENV
+            echo "changes_detected=true" >> $GITHUB_ENV
+          else
+            echo "changes_detected=false" >> $GITHUB_ENV
+          fi
+      
+      
+
+
+      - name: Commit and Push
+        if: env.changes_detected == 'true'
+        uses: stefanzweifel/git-auto-commit-action@v7
+        with:
+          commit_message: "更新 ${{ env.COMMIT_TIME }}"
+          file_pattern: 'valid_ipsyd.txt'
+      - name: Cloudflare DNS Sync
+        env:
+          CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_DOMAIN: ${{ secrets.CF_DOMAIN }}
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add CloudflareST
-          git commit -m "Add CloudflareST binary from v2.3.5" || echo "No changes to commit"
-          git push
+          python3 cmi2_dns.py
