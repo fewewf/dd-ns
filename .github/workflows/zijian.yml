@@ -256,7 +256,7 @@ jobs:
           fi
 
           if [ "$SHOULD_COMMIT" = true ]; then
-            cp valid_ipsyd.tmp valid_ipsyd.txt
+            cp valid_ipsyd.tmp valid_ipsyd1.txt
 
             echo "✅ 已生成 valid_ipsyd.txt，共 $(wc -l < valid_ipsyd.txt) 个"
 
@@ -271,8 +271,8 @@ jobs:
         if: env.changes_detected == 'true'
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
-          commit_message: "更新 ${{ env.COMMIT_TIME }}"
-          file_pattern: 'valid_ipsyd.txt'
+          commit_message: "更新"
+          file_pattern: 'valid_ipsyd1.txt'
 
       - name: Cloudflare DNS Sync
         env:
