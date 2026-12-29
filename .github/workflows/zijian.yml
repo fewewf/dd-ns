@@ -256,7 +256,7 @@ jobs:
           fi
 
           if [ "$SHOULD_COMMIT" = true ]; then
-            cp valid_ipsyd.tmp valid_ipsyd1.txt
+            cp valid_ipsyd.tmp valid_ipsyd.txt
 
             echo "✅ 已生成 valid_ipsyd.txt，共 $(wc -l < valid_ipsyd.txt) 个"
 
@@ -272,9 +272,9 @@ jobs:
         uses: stefanzweifel/git-auto-commit-action@v7
         with:
           commit_message: "更新"
-          file_pattern: 'valid_ipsyd1.txt'
+          file_pattern: 'valid_ipsyd.txt'
 
-      - name: Cloudflare DNS Sync
+      - name: 更新c2
         env:
           CF_ZONE_ID: ${{ secrets.CF_ZONE_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
